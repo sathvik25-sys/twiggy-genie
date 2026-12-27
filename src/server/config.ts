@@ -16,6 +16,10 @@ function findProjectRoot(): string {
 }
 export const PROJECT_ROOT = findProjectRoot();
 
+// Load .env (Node does not do this on its own). Variables already set in the shell win.
+const envFile = path.join(PROJECT_ROOT, '.env');
+if (fs.existsSync(envFile)) process.loadEnvFile(envFile);
+
 export const CITY_CENTERS: Record<string, { lat: number; lng: number; defaultAddress: string }> = {
   Bengaluru: { lat: 12.968, lng: 77.5871, defaultAddress: '42 Indiranagar 100 Feet Rd, Bengaluru' },
   Mumbai: { lat: 19.059, lng: 72.8782, defaultAddress: '18 Bandra West, Linking Rd, Mumbai' },

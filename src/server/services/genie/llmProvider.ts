@@ -54,7 +54,7 @@ export function detectLlmConfig(): LlmConfig | null {
       provider: 'gemini',
       apiKey: geminiKey,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: process.env.GEMINI_MODEL || 'gemini-2.0-flash',
+      model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
       costPer1kInputUsd: 0.0001,
       costPer1kOutputUsd: 0.0004,
     };
@@ -109,7 +109,7 @@ export async function callLlm(
       tools,
       tool_choice: 'auto',
       temperature: 0.15,
-      max_tokens: 700,
+      max_tokens: 2000,
     }),
   });
 

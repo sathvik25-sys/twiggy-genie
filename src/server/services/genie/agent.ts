@@ -2,7 +2,7 @@ import type { Order, OrderPreview, ToolTraceEntry, UserProfile } from '../../../
 import { config } from '../../config.js';
 import { TwiggyMcpClient } from './mcpClient.js';
 import { callLlm, detectLlmConfig, type LlmMessage, type LlmToolDef } from './llmProvider.js';
-import { runDeterministicGenieTurn, type AgentResponse, type SessionState } from './planner.js';
+import { isAffirmative, runDeterministicGenieTurn, type AgentResponse, type SessionState } from './planner.js';
 
 function buildSystemPrompt(user: UserProfile): string {
   return `You are Genie, Twiggy's safe food-ordering assistant.
@@ -42,7 +42,11 @@ export async function runGenieTurn(params: RunGenieParams): Promise<AgentRespons
     await mcp.connect();
 
     // If no LLM key is configured (or explicitly local mode), run the deterministic MCP planner
-    if (!llmCfg) {
+    // Order placement is always handled by code, never decided by the model
+    const confirming =
+      Boolean(params.state.pending_confirmation_id) && isAffirmative(params.message.trim().toLowerCase());
+
+    if (!llmCfg || confirming) {
       return await runDeterministicGenieTurn({
         message: params.message,
         user: params.user,
@@ -71,7 +75,7 @@ export async function runGenieTurn(params: RunGenieParams): Promise<AgentRespons
     ];
 
     const traces: ToolTraceEntry[] = [];
-    const nextState: SessionState = { ...params.state };
+    const nextState: SessionState = { ...params.state, pending_confirmation_id: null, pending_high_value: false };
     let totalCost = 0;
     let lastPreview: OrderPreview | null = null;
     let lastOrder: Order | null = null;
@@ -94,6 +98,16 @@ export async function runGenieTurn(params: RunGenieParams): Promise<AgentRespons
           args = JSON.parse(tc.function.arguments || '{}') as Record<string, unknown>;
         } catch {
           args = {};
+        }
+
+        if (tc.function.name === 'place_order') {
+          messages.push({
+            role: 'tool',
+            tool_call_id: tc.id,
+            name: tc.function.name,
+            content: JSON.stringify({ ok: false, error: 'Show the preview and ask the user to reply "yes". The app places the order.' }),
+          });
+          continue;
         }
 
         const out = await mcp.callTool(tc.function.name, args);

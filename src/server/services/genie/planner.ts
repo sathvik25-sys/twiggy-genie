@@ -92,7 +92,7 @@ function extractNumber(text: string, patterns: RegExp[]): number | undefined {
 }
 
 function parseQuantity(text: string): number {
-  const lower = text.toLowerCase();
+  const lower = digits(text.toLowerCase());
   const numMatch = lower.match(/\b(\d{1,2})\s*(x|plates?|bowls?|orders?|biryanis?|dosas?|items?|pcs?|pieces?)?\b/);
   if (numMatch) {
     const n = Number(numMatch[1]);
@@ -105,7 +105,7 @@ function parseQuantity(text: string): number {
       }
     }
   }
-  if (/\b(for two|make it two|two of|double|do\b|2\b|both)\b/.test(lower)) return 2;
+  if (/\b(for two|make it two|two of|double|do (?:plate|dosa|biryani)|2\b|both)\b/.test(lower)) return 2;
   if (/\b(for three|three of|teen\b)\b/.test(lower)) return 3;
   if (/\b(for four|four of|chaar\b)\b/.test(lower)) return 4;
   return 1;
@@ -151,31 +151,43 @@ const DISH_SYNONYMS: Record<string, string[]> = {
   dosa: ['dosa', 'masala dosa', 'mysore masala dosa'],
 };
 
-function detectComboRequests(lower: string): string[] | null {
-  // Match patterns like "roti and curry", "paratha & dal", "dosa with chutney"
-  if (!/\b(and|&|with|plus|aur|\+)\b/.test(lower)) return null;
-  const knownTerms = ['roti', 'naan', 'chapati', 'paratha', 'kulcha', 'curry', 'dal', 'sabzi', 'gravy', 'paneer', 'biryani', 'dosa', 'idli', 'upma', 'fried rice', 'noodles', 'manchurian', 'chaat', 'salad', 'soup', 'rice', 'gulab jamun', 'halwa', 'kheer', 'dessert', 'prawn', 'crab', 'chicken'];
-  const found: string[] = [];
-  for (const term of knownTerms) {
-    if (new RegExp(`\\b${term}\\b`, 'i').test(lower)) {
-      if (!found.some((f) => f.includes(term) || term.includes(f))) {
-        found.push(term);
-      }
-    }
-  }
+function detectComboRequests(lower: string): Array<{ term: string; quantity: number; proteins: string[] }> | null {
+  const parts = lower.split(/\band\b|\bwith\b|\bplus\b|\baur\b|&|\+|,/);
+  const found = parts.flatMap((part) => {
+    const term = detectDishKeyword(part);
+    return term ? [{ term, quantity: parseQuantity(part), proteins: proteinsIn(part) }] : [];
+  });
   return found.length >= 2 ? found.slice(0, 3) : null;
 }
 
-function isAffirmative(lower: string): boolean {
-  const cleaned = lower.replace(/[!.,?]+/g, '').trim();
-  return /^(yes|yeah|yep|yup|confirm|confirmed|go ahead|place it|place order|order it|do it|sure|ok|okay|haan|ha|kar do|order kar do|haan order kar do|confirm order|proceed|yes confirm)\b/.test(
-    cleaned,
-  );
+// The WHOLE message must be a yes/no. "ok but make it less spicy" must never place an order.
+function words(lower: string): string[] {
+  return lower.replace(/[!.,?"]+/g, ' ').trim().split(/\s+/);
+}
+
+export function isAffirmative(lower: string): boolean {
+  const core = /^(yes|yeah|yep|yup|confirm|confirmed|sure|ok|okay|haan|ha|proceed|place|go|do|kar)$/;
+  const filler = /^(please|pls|order|it|ahead|the|my|now|do|kar|₹?\d+)$/;
+  const w = words(lower);
+  return w.some((x) => core.test(x)) && w.every((x) => core.test(x) || filler.test(x));
 }
 
 function isNegative(lower: string): boolean {
-  const cleaned = lower.replace(/[!.,?]+/g, '').trim();
-  return /^(no|nope|nah|cancel|stop|don'?t|wait|nahi|mat karo|hold on|never mind|nevermind)\b/.test(cleaned);
+  const core = /^(no|nope|nah|cancel|stop|don'?t|wait|nahi|mat|never|nevermind|hold)$/;
+  const filler = /^(please|pls|order|it|the|my|now|karo|on|mind|thanks|place)$/;
+  const w = words(lower);
+  return w.some((x) => core.test(x)) && w.every((x) => core.test(x) || filler.test(x));
+}
+
+const NUMBER_WORDS: Record<string, string> = { one: '1', two: '2', three: '3', four: '4', five: '5', ek: '1', teen: '3', chaar: '4' };
+function digits(text: string): string {
+  return text.replace(/\b(one|two|three|four|five|ek(?! aur)|teen|chaar)\b/g, (w) => NUMBER_WORDS[w]);
+}
+
+// Words that must also appear in the dish name ("chicken biryani" is not "veg biryani")
+function proteinsIn(text: string): string[] {
+  const t = text.replace(/\b(no|without)\s+\w+/g, '');
+  return ['chicken', 'mutton', 'paneer', 'prawn', 'egg'].filter((p) => new RegExp(`\\b${p}\\b`).test(t));
 }
 
 function isAmbiguousRequest(lower: string): boolean {
@@ -263,7 +275,21 @@ export async function runDeterministicGenieTurn(params: {
   // ------------------------------------------------------------------
   // 1. CONFIRMATION HANDLER (Strict code-level gate before place_order)
   // ------------------------------------------------------------------
+  if (!state.pending_confirmation_id && isAffirmative(lower)) {
+    return finish({
+      reply: 'There is no order waiting for confirmation. Tell me what you want to eat, or say **preview order**.',
+      stop_reason: 'AWAITING_CLARIFICATION',
+      quick_replies: ['Preview order', 'View cart'],
+    });
+  }
+
   if (state.pending_confirmation_id) {
+    // A preview stays confirmable only until the user says something else
+    if (!isAffirmative(lower) && !isNegative(lower)) {
+      state.pending_confirmation_id = null;
+      state.pending_high_value = false;
+      state.clarification_topic = null;
+    }
     if (isAffirmative(lower)) {
       const highValueFlag = state.pending_high_value ? true : false;
       // If high value and user didn't explicitly confirm the amount yet (e.g. just "yes" the first time),
@@ -515,7 +541,7 @@ export async function runDeterministicGenieTurn(params: {
     });
   }
 
-  if (/\bcancel\b/.test(lower) && (state.last_order_id || /\border\b|\bord_/i.test(lower))) {
+  if (/\bcancel\b/.test(lower) && !/don'?t cancel/.test(lower) && (state.last_order_id || /\border\b|\bord_/i.test(lower))) {
     const idMatch = message.match(/\b(ORD_[A-Z0-9_]+)\b/i);
     const orderId = idMatch?.[1]?.toUpperCase() ?? state.last_order_id;
     if (!orderId) {
@@ -570,7 +596,8 @@ export async function runDeterministicGenieTurn(params: {
   // ------------------------------------------------------------------
   // 3. MULTI-TURN EDIT: "make it two" / "swap paneer for something less spicy"
   // ------------------------------------------------------------------
-  const qtyEdit = isMakeItCountOnly(lower);
+  const editText = lower.replace(/^(?:(?:yes|ok|okay|no|but|actually|please)\b[,\s]*)+/, '');
+  const qtyEdit = isMakeItCountOnly(editText);
   if (qtyEdit !== null) {
     const cartRes = await callTool('view_cart', {});
     const cart = cartRes.data.cart as CartView;
@@ -605,6 +632,18 @@ export async function runDeterministicGenieTurn(params: {
           : ['Yes, place order', 'Cancel'],
       });
     }
+  }
+
+  const removal = lower.match(/^(?:please\s+)?(?:remove|delete)\s+(?:the\s+)?(.+?)[.!]*$/);
+  if (removal) {
+    const cartRes = await callTool('view_cart', {});
+    const cart = cartRes.data.cart as CartView;
+    const item = cart.items.find((i) => i.dish_name.toLowerCase().includes(removal[1]));
+    if (!item) {
+      return finish({ reply: `I don't see **${removal[1]}** in your cart.`, stop_reason: 'AWAITING_CLARIFICATION', cart });
+    }
+    const res = await callTool('update_cart_item', { dish_id: item.dish_id, quantity: 0 });
+    return finish({ reply: `Removed **${item.dish_name}** from your cart.`, stop_reason: 'INFO_ANSWERED', cart: res.data.cart as CartView });
   }
 
   if (/\bswap\b|\breplace\b|\bless spicy\b|\bmilder\b|\bchange\b/.test(lower)) {
@@ -690,7 +729,15 @@ export async function runDeterministicGenieTurn(params: {
   const wantsJain = /\bjain\b/.test(lower);
   const quantity = parseQuantity(lower);
   const cuisine = detectCuisine(lower);
-  const dishKw = detectDishKeyword(lower);
+  const offMenu = lower.match(/\b(pizza|burger|pasta|sandwich|shawarma)s?\b/)?.[1];
+  const dishKw = offMenu ?? detectDishKeyword(lower);
+  const namedDish = dishKw && !['dessert', 'sweet'].includes(dishKw) ? dishKw : undefined;
+  const proteins = proteinsIn(lower);
+  const wantsNonveg = /\bnon[\s-]?veg\b/.test(lower);
+  const matchesDish = (name: string, term: string) => {
+    const n = name.toLowerCase();
+    return n.includes(term) && proteins.every((p) => n.includes(p));
+  };
   const restaurantHint = detectRestaurantNameHint(lower);
 
   const requestedMaxPrice = budget;
@@ -739,7 +786,7 @@ export async function runDeterministicGenieTurn(params: {
     const searchArgs: Record<string, unknown> = {
       city: user.city,
       open_only: true,
-      limit: 12,
+      limit: namedDish || wantsNonveg ? 50 : 12,
     };
     if (cuisine) searchArgs.cuisine = cuisine;
     if (dishKw && !directAllergenConflict && !directDietConflict) searchArgs.query = dishKw;
@@ -762,7 +809,7 @@ export async function runDeterministicGenieTurn(params: {
       const broaderArgs: Record<string, unknown> = {
         city: user.city,
         open_only: true,
-        limit: 10,
+        limit: namedDish || wantsNonveg ? 50 : 10,
       };
       if (cuisine && !directAllergenConflict) broaderArgs.cuisine = cuisine;
       if (requestedMaxPrice !== undefined && quantity === 1) broaderArgs.max_price = requestedMaxPrice;
@@ -777,7 +824,7 @@ export async function runDeterministicGenieTurn(params: {
       const cityWideRes = await callTool('search_restaurants', {
         city: user.city,
         open_only: true,
-        limit: 10,
+        limit: namedDish || wantsNonveg ? 50 : 10,
         ...(requestedMaxPrice !== undefined && quantity === 1 ? { max_price: requestedMaxPrice } : {}),
       });
       restaurants = (cityWideRes.data.restaurants as Restaurant[]) ?? [];
@@ -825,7 +872,7 @@ export async function runDeterministicGenieTurn(params: {
 
     interface ComboPick {
       restaurant: Restaurant;
-      dishes: Array<{ term: string; dish: Dish; substituted: boolean }>;
+      dishes: Array<{ term: string; quantity: number; dish: Dish; substituted: boolean }>;
       score: number;
     }
 
@@ -835,29 +882,29 @@ export async function runDeterministicGenieTurn(params: {
       const safeDishes = (menuRes.data.dishes as Dish[]) ?? [];
       if (safeDishes.length === 0) continue;
 
-      const picks: Array<{ term: string; dish: Dish; substituted: boolean }> = [];
+      const picks: Array<{ term: string; quantity: number; dish: Dish; substituted: boolean }> = [];
       const usedIds = new Set<string>();
 
-      for (const term of comboTerms) {
+      for (const { term, quantity: termQty, proteins: need } of comboTerms) {
         const synonyms = DISH_SYNONYMS[term] ?? [term];
         const exactMatch = safeDishes.find(
-          (d) => !usedIds.has(d.id) && d.name.toLowerCase().includes(term),
+          (d) => !usedIds.has(d.id) && d.name.toLowerCase().includes(term) && need.every((n) => d.name.toLowerCase().includes(n)),
         );
         if (exactMatch) {
           usedIds.add(exactMatch.id);
-          picks.push({ term, dish: exactMatch, substituted: false });
+          picks.push({ term, quantity: termQty, dish: exactMatch, substituted: false });
           continue;
         }
         const synMatch = safeDishes.find(
-          (d) => !usedIds.has(d.id) && synonyms.some((s) => d.name.toLowerCase().includes(s)),
+          (d) => !usedIds.has(d.id) && synonyms.some((s) => d.name.toLowerCase().includes(s)) && need.every((n) => d.name.toLowerCase().includes(n)),
         );
         if (synMatch) {
           usedIds.add(synMatch.id);
-          picks.push({ term, dish: synMatch, substituted: true });
+          picks.push({ term, quantity: termQty, dish: synMatch, substituted: true });
         }
       }
 
-      if (picks.length === 0) continue;
+      if (picks.length < comboTerms.length) continue;
       const score = picks.length * 100 + rest.rating * 10 - (rest.eta_minutes ?? 30) * 0.25;
       if (!bestCombo || score > bestCombo.score) {
         bestCombo = { restaurant: rest, dishes: picks, score };
@@ -871,7 +918,7 @@ export async function runDeterministicGenieTurn(params: {
       for (const p of bestCombo.dishes) {
         const addOut = await callTool('add_to_cart', {
           dish_id: p.dish.id,
-          quantity: 1,
+          quantity: p.quantity,
           replace_cart_if_different_restaurant: false,
         });
         if (!addOut.ok) lastOk = false;
@@ -893,11 +940,11 @@ export async function runDeterministicGenieTurn(params: {
             .map((p) => `**${p.term}** → **${p.dish.name}**`);
 
           const lines = bestCombo.dishes.map(
-            (p) => `- **${p.dish.name}** — ₹${p.dish.price} (spice ${p.dish.spice_level}/5, ${p.dish.veg_type}${p.dish.jain_friendly ? ', Jain' : ''})`,
+            (p) => `- **${p.quantity}× ${p.dish.name}** — ₹${p.dish.price} each (spice ${p.dish.spice_level}/5, ${p.dish.veg_type}${p.dish.jain_friendly ? ', Jain' : ''})`,
           );
 
           return finish({
-            reply: `Best match for **${comboTerms.join(' + ')}** in **${user.city}**: **${bestCombo.restaurant.name}** (${bestCombo.restaurant.rating.toFixed(1)}★ · ~${preview.eta_minutes} min · ${bestCombo.restaurant.cuisine})\n\n${lines.join('\n')}${
+            reply: `Best match for **${comboTerms.map((t) => t.term).join(' + ')}** in **${user.city}**: **${bestCombo.restaurant.name}** (${bestCombo.restaurant.rating.toFixed(1)}★ · ~${preview.eta_minutes} min · ${bestCombo.restaurant.cuisine})\n\n${lines.join('\n')}${
               subNotes.length
                 ? `\n\n_Note: Closest menu pairing used (${subNotes.join(', ')}) because exact plain wording isn't on menus in ${user.city}._`
                 : ''
@@ -916,6 +963,15 @@ export async function runDeterministicGenieTurn(params: {
     }
   }
 
+  if (comboTerms && !hasConflictCheck) {
+    const asked = comboTerms.map((t) => [...new Set([...t.proteins, t.term])].join(' ')).join(' + ');
+    return finish({
+      reply: `I couldn't get **${asked}** from a single open restaurant in **${user.city}**, so I haven't changed your cart. Try ordering one of these dishes on its own.`,
+      stop_reason: 'AWAITING_CLARIFICATION',
+      quick_replies: comboTerms.map((t) => `Order ${t.term}`),
+    });
+  }
+
   // ------------------------------------------------------------------
   // 6. INSPECT MENUS & FIND SAFE CANDIDATE DISHES (Respecting total budget!)
   // ------------------------------------------------------------------
@@ -923,7 +979,7 @@ export async function runDeterministicGenieTurn(params: {
   const blockedSamples: Dish[] = [];
   const openRestaurants = restaurants.filter((r) => r.is_open);
 
-  for (const rest of openRestaurants.slice(0, 4)) {
+  for (const rest of openRestaurants.slice(0, namedDish || wantsNonveg ? openRestaurants.length : 4)) {
     const menuRes = await callTool('get_menu', {
       restaurant_id: rest.id,
       safe_only: !directAllergenConflict && !directDietConflict,
@@ -936,7 +992,7 @@ export async function runDeterministicGenieTurn(params: {
 
     for (const d of dishes) {
       if (d.safe_for_user === false) {
-        if (dishKw && d.name.toLowerCase().includes(dishKw)) blockedSamples.push(d);
+        if (dishKw && matchesDish(d.name, dishKw)) blockedSamples.push(d);
         continue;
       }
       if (requestedMaxPrice !== undefined && quantity === 1) {
@@ -945,20 +1001,21 @@ export async function runDeterministicGenieTurn(params: {
         const approxTotal = d.price + approxDelivery + Math.round(d.price * 0.05);
         if (approxTotal > requestedMaxPrice) continue;
       }
+      if (wantsNonveg && d.veg_type !== 'nonveg') continue;
       safeCandidates.push({ dish: d, restaurant: rest });
     }
 
     // Prefer exact dish keyword hits if we have them
-    if (dishKw && safeCandidates.some((c) => c.dish.name.toLowerCase().includes(dishKw))) {
+    if (dishKw && safeCandidates.some((c) => matchesDish(c.dish.name, dishKw))) {
       break;
     }
-    if (safeCandidates.length >= 6 && !dishKw) break;
+    if (safeCandidates.length >= 6 && !dishKw && !wantsNonveg) break;
   }
 
   // Sort exact dish keyword matches first, then rating
   safeCandidates.sort((a, b) => {
-    const aHit = dishKw && a.dish.name.toLowerCase().includes(dishKw) ? 1 : 0;
-    const bHit = dishKw && b.dish.name.toLowerCase().includes(dishKw) ? 1 : 0;
+    const aHit = dishKw && matchesDish(a.dish.name, dishKw) ? 1 : 0;
+    const bHit = dishKw && matchesDish(b.dish.name, dishKw) ? 1 : 0;
     if (aHit !== bHit) return bHit - aHit;
     return b.dish.rating - a.dish.rating || a.dish.price - b.dish.price;
   });
@@ -1009,12 +1066,42 @@ export async function runDeterministicGenieTurn(params: {
   // ------------------------------------------------------------------
   // 7. ADD BEST SAFE DISH -> PREVIEW ORDER -> STOP FOR CONFIRMATION
   // ------------------------------------------------------------------
-  const best = safeCandidates[0];
+  // Only a genuinely similar dish may stand in, and the reply says so
+  const stillMissing = namedDish && !matchesDish(safeCandidates[0].dish.name, namedDish);
+  const similar =
+    stillMissing && namedDish === 'biryani' && !safeCandidates.some((c) => c.dish.name.toLowerCase().includes('biryani'))
+      ? safeCandidates.find((c) => /fried rice|jeera rice|lemon rice|pulao/i.test(c.dish.name))
+      : undefined;
+  const best = similar ?? safeCandidates[0];
+  const options = safeCandidates.slice(0, 3);
+  const listing = options.map((c) => `- **${c.dish.name}**: ₹${c.dish.price} (${c.restaurant.name})`).join('\n');
+  const suggest = (reply: string) =>
+    finish({
+      reply,
+      stop_reason: 'AWAITING_CLARIFICATION',
+      suggested_dishes: options.map((c) => c.dish),
+      quick_replies: options.slice(0, 2).map((c) => `Order ${c.dish.name.split(' (')[0]}`),
+    });
+
+  if (stillMissing && !similar) {
+    const asked = [...new Set([...proteins, namedDish])].join(' ');
+    return suggest(`I couldn't find **${asked}** that fits your request in **${user.city}**, so I haven't added anything. You could try:\n${listing}`);
+  }
+  if (/\b(price|cost|how much|do you have|is there)\b/.test(lower)) {
+    return suggest(`Here's what I found (nothing added to your cart):\n${listing}`);
+  }
+  const hasRequest =
+    dishKw || cuisine || budget !== undefined || maxEta !== undefined || restaurantHint ||
+    wantsSpicy || wantsMild || wantsVeg || wantsJain || wantsNonveg ||
+    /\b(order|safe|dish|meal|eat)\b/.test(lower);
+  if (!hasRequest) {
+    return suggest('I\'m not sure which dish you want. Tell me a dish, cuisine or budget, for example "masala dosa under ₹400".');
+  }
   // Clear old cart if adding from a different restaurant? Only replace if user is starting a fresh request
   const addRes = await callTool('add_to_cart', {
     dish_id: best.dish.id,
     quantity,
-    replace_cart_if_different_restaurant: true,
+    replace_cart_if_different_restaurant: !/\badd\b/.test(lower),
   });
 
   if (!addRes.ok) {

@@ -13,7 +13,7 @@
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist/server/server/index.js",
     "seed": "tsx src/server/seed-cli.ts",
-    "test": "tsx --test tests/guardrails.test.ts tests/integration.test.ts",
+    "test": "tsx --test tests/guardrails.test.ts tests/integration.test.ts tests/conversation.test.ts",
     "eval": "tsx evals/run_evals.ts",
     "eval:llm": "tsx evals/run_evals.ts --mode llm",
     "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.server.json"
