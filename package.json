@@ -12,6 +12,7 @@
     "build:client": "vite build",
     "build:server": "tsc -p tsconfig.server.json",
     "start": "node dist/server/server/index.js",
+    "check:ai": "tsx src/server/check-ai.ts",
     "seed": "tsx src/server/seed-cli.ts",
     "test": "tsx --test tests/guardrails.test.ts tests/integration.test.ts tests/conversation.test.ts",
     "eval": "tsx evals/run_evals.ts",

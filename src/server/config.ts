@@ -47,7 +47,7 @@ export const config = {
   taxRate: 0.05,
   tokenTtlMs: 30 * 24 * 60 * 60 * 1000,
   evalTokenTtlMs: 24 * 60 * 60 * 1000,
-  maxAgentSteps: 6,
+  maxAgentSteps: 12,
 };
 
 export function resolveCity(raw?: string): string {

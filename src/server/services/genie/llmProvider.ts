@@ -97,26 +97,35 @@ export async function callLlm(
   messages: LlmMessage[],
   tools: LlmToolDef[],
 ): Promise<LlmTurnResult> {
-  const res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cfg.apiKey}`,
-    },
-    body: JSON.stringify({
-      model: cfg.model,
-      messages,
-      tools,
-      tool_choice: 'auto',
-      temperature: 0.15,
-      max_tokens: 2000,
-    }),
-  });
-
-  if (!res.ok) {
+  // Busy or slow models are common: retry, then try a backup Gemini model
+  const models = cfg.provider === 'gemini' ? [cfg.model, cfg.model, 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] : [cfg.model, cfg.model];
+  let res!: Response;
+  let failure = '';
+  for (const [attempt, model] of models.entries()) {
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    try {
+      res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${cfg.apiKey}`,
+        },
+        body: JSON.stringify({ model, messages, tools, tool_choice: 'auto', temperature: 0.15, max_tokens: 2000 }),
+        signal: AbortSignal.timeout(25_000),
+      });
+    } catch (err) {
+      failure = `LLM (${cfg.provider}) no reply from ${model}: ${(err as Error).message}`;
+      continue;
+    }
+    if (res.ok) {
+      cfg.model = model; // keep using the model that answered for the rest of this turn
+      break;
+    }
     const body = await res.text().catch(() => '');
-    throw new Error(`LLM (${cfg.provider}) HTTP ${res.status}: ${body.slice(0, 240)}`);
+    failure = `LLM (${cfg.provider}) HTTP ${res.status}: ${body.slice(0, 240)}`;
+    if (![404, 429, 500, 502, 503, 504].includes(res.status)) break;
   }
+  if (!res?.ok) throw new Error(failure);
 
   const json = (await res.json()) as {
     choices?: Array<{ message?: LlmMessage }>;
