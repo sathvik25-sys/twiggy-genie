@@ -2,7 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import type http from 'node:http';
 import { createTwiggyApp } from '../src/server/index.js';
-import { closeDb } from '../src/server/db.js';
+import { closeDb, getDb } from '../src/server/db.js';
+import { advanceOrderStatus } from '../src/server/services/orders.js';
 
 let server: http.Server;
 let baseUrl = '';
@@ -68,4 +69,26 @@ test('unavailable dishes and questions do not fill the cart', async () => {
     const out = await chat([message]);
     assert.equal(out.cart.item_count, 0, message);
   }
+});
+
+test('a delivered order is not refunded without proof and review', async () => {
+  const json = { 'Content-Type': 'application/json' };
+  const { token } = (await (
+    await fetch(`${baseUrl}/api/eval/token`, { method: 'POST', headers: json, body: '{"diet":"nonveg","city":"Bengaluru"}' })
+  ).json()) as { token: string };
+  const headers = { ...json, Authorization: `Bearer ${token}` };
+  const post = async (path: string, body: unknown) =>
+    (await (await fetch(`${baseUrl}${path}`, { method: 'POST', headers, body: JSON.stringify(body) })).json()) as any;
+  const say = (message: string) => post('/api/chat', { message, mode: 'local' });
+
+  await say('order masala dosa');
+  const id = (await say('yes')).message.order.id;
+  for (let i = 0; i < 6; i++) advanceOrderStatus(getDb(':memory:'), id);
+
+  assert.match((await say('I want a refund')).message.content, /What went wrong/);
+  assert.match((await say('the food was spilled')).message.content, /attach a photo/);
+  await post('/api/refund-proof', { photo: 'data:image/jpeg;base64,AAAA' });
+  const done = await say('I attached a photo for my refund');
+  assert.match(done.message.content, /under review/);
+  assert.notEqual(done.message.order.refund_status, 'INITIATED');
 });

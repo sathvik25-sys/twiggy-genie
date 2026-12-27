@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Check, Bike, ChefHat, ClipboardCheck, PackageCheck, XCircle, FastForward } from 'lucide-react';
 import type { Order, OrderStatus } from '@shared/types';
-import { api } from '../lib/api';
+import { api, shrinkPhoto } from '../lib/api';
 
 const STEPS: Array<{ status: OrderStatus; label: string; icon: typeof Check }> = [
   { status: 'PLACED', label: 'Placed', icon: ClipboardCheck },
@@ -83,17 +83,34 @@ export function OrderTracker({
     }
   };
 
-  const handleRefund = async () => {
+  const [refundNote, setRefundNote] = useState<string | null>(null);
+  const [needsPhoto, setNeedsPhoto] = useState(false);
+  const [askReason, setAskReason] = useState(false);
+
+  const handleRefund = async (reason: string) => {
     setBusy(true);
     setActionError(null);
     try {
-      const res = await api.requestRefund(order.id, 'Requested refund from order tracker');
+      const res = await api.requestRefund(order.id, reason);
       setOrder(res.order);
       onOrderUpdated?.(res.order);
+      setRefundNote(res.message);
+      setNeedsPhoto(res.needs === 'photo');
+      setAskReason(res.needs === 'description');
     } catch (err) {
-      setActionError((err as Error).message || 'Could not initiate refund.');
+      setActionError((err as Error).message || 'Could not request a refund.');
     } finally {
       setBusy(false);
+    }
+  };
+
+  const handlePhoto = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      await api.uploadRefundProof(await shrinkPhoto(file), order.id);
+      await handleRefund('');
+    } catch (err) {
+      setActionError((err as Error).message || 'Could not upload that photo.');
     }
   };
 
@@ -197,6 +214,24 @@ export function OrderTracker({
         </div>
       )}
 
+      {refundNote && !hasRefund && (
+        <div className="mt-2.5 rounded-lg bg-[#FAF3E4] px-2.5 py-1.5 text-[11.5px] text-[#4B443B]">
+          {refundNote.replace('the camera button next to the message box', 'the button below')}
+          {askReason && (
+            <div className="mt-1.5 flex flex-wrap gap-1.5">
+              {['Order not received', 'Missing or wrong item', 'Food was spilled or spoiled'].map((r) => (
+                <button key={r} type="button" disabled={busy} onClick={() => handleRefund(r)} className="rounded-lg border border-[#DFD7C8] bg-white px-2 py-1">
+                  {r}
+                </button>
+              ))}
+            </div>
+          )}
+          {needsPhoto && (
+            <input type="file" accept="image/jpeg,image/png,image/webp" className="mt-1.5 block" onChange={(e) => handlePhoto(e.target.files?.[0])} />
+          )}
+        </div>
+      )}
+
       {actionError && (
         <div className="mt-2.5 rounded-lg bg-[#FDECE8] px-2.5 py-1.5 text-[11.5px] font-medium text-[#B53118]">
           {actionError}
@@ -229,7 +264,7 @@ export function OrderTracker({
           <button
             type="button"
             disabled={busy}
-            onClick={handleRefund}
+            onClick={() => handleRefund('')}
             className="rounded-lg border border-[#DFD7C8] bg-white px-2.5 py-1.5 text-[11.5px] font-medium text-[#4B443B] transition hover:bg-[#FAF8F4] disabled:opacity-50"
           >
             Request refund

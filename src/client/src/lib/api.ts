@@ -146,8 +146,11 @@ export const api = {
       body: JSON.stringify({ reason }),
     }),
 
+  uploadRefundProof: (photo: string, order_id?: string) =>
+    apiFetch<{ ok: boolean; order_id: string }>('/api/refund-proof', { method: 'POST', body: JSON.stringify({ photo, order_id }) }),
+
   requestRefund: (orderId: string, reason?: string) =>
-    apiFetch<{ ok: boolean; order: Order; message: string }>(`/api/orders/${encodeURIComponent(orderId)}/refund`, {
+    apiFetch<{ ok: boolean; order: Order; message: string; needs?: 'description' | 'photo' }>(`/api/orders/${encodeURIComponent(orderId)}/refund`, {
       method: 'POST',
       body: JSON.stringify({ reason }),
     }),
@@ -256,3 +259,14 @@ export const api = {
     return () => es.close();
   },
 };
+
+// Shrink a photo before uploading it
+export async function shrinkPhoto(file: File): Promise<string> {
+  const image = await createImageBitmap(file);
+  const scale = Math.min(1, 1000 / Math.max(image.width, image.height));
+  const canvas = document.createElement('canvas');
+  canvas.width = image.width * scale;
+  canvas.height = image.height * scale;
+  canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL('image/jpeg', 0.7);
+}

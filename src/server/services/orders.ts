@@ -485,8 +485,8 @@ export function requestOrderRefund(
   db: DatabaseSync,
   user: UserProfile,
   orderId: string,
-  reason = 'Order not received / refund requested by user',
-): { ok: boolean; order?: Order; message?: string; error?: string } {
+  reason = '',
+): { ok: boolean; order?: Order; message?: string; error?: string; needs?: 'description' | 'photo' } {
   const order = getOrderById(db, user.id, orderId);
   if (!order) {
     return { ok: false, error: `Order "${orderId}" was not found on your account.` };
@@ -500,19 +500,25 @@ export function requestOrderRefund(
     };
   }
 
+  // Money goes back automatically only for cancelled orders. Delivered orders need proof and a human review.
+  if (order.status === 'DELIVERED') return openRefundClaim(db, user, order, reason);
+  if (order.status !== 'CANCELLED') {
+    return {
+      ok: false,
+      error: `Order ${order.id} is still on the way (${order.status.replace(/_/g, ' ')}), so it can't be refunded yet. You can track or cancel it.`,
+    };
+  }
+
   const now = new Date().toISOString();
   const refundId = `RFD_${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
   const refundAmount = order.total;
   const note = `Refund ${refundId} initiated for ₹${refundAmount}: ${reason}`;
 
-  // If still pre-dispatch, cancel the order atomically alongside refund
-  const shouldCancel = order.status === 'PLACED' || order.status === 'ACCEPTED' || order.status === 'PREPARING';
-  const nextStatus: OrderStatus = shouldCancel ? 'CANCELLED' : order.status;
+  const nextStatus: OrderStatus = order.status;
 
   db.prepare(`
     UPDATE orders
     SET status = ?,
-        cancel_reason = CASE WHEN ? THEN COALESCE(cancel_reason, ?) ELSE cancel_reason END,
         refund_status = 'INITIATED',
         refund_id = ?,
         refund_amount = ?,
@@ -522,8 +528,6 @@ export function requestOrderRefund(
     WHERE id = ? AND user_id = ?
   `).run(
     nextStatus,
-    shouldCancel ? 1 : 0,
-    reason,
     refundId,
     refundAmount,
     reason,
@@ -547,6 +551,53 @@ export function requestOrderRefund(
     order: updated,
     message: `Refund ${refundId} initiated for ₹${refundAmount} (order ${orderId}). It will credit to your original payment method within 3–5 business days.`,
   };
+}
+
+const NOT_RECEIVED = /(not|never|didn'?t|haven'?t)\b.{0,25}(receiv|deliver|arriv|come|came|get|got)/i;
+const PROBLEM = /missing|cold|spil|damag|wrong|stale|spoil|bad|smell|hair|insect|leak|burnt|raw|uncooked|undercooked|quality|less quantity/i;
+
+function openRefundClaim(db: DatabaseSync, user: UserProfile, order: Order, reason: string) {
+  const claim = db.prepare('SELECT description, photo, status FROM refund_claims WHERE order_id = ?').get(order.id) as
+    | { description: string | null; photo: string | null; status: string }
+    | undefined;
+  const review = `Your refund claim for order ${order.id} (₹${order.total}) is under review by the support team. No money has been refunded yet.`;
+  if (claim?.status === 'UNDER_REVIEW') return { ok: true, order, message: review };
+
+  const description = NOT_RECEIVED.test(reason) || PROBLEM.test(reason) ? reason : (claim?.description ?? '');
+  const needs = !description ? 'description' : !claim?.photo && !NOT_RECEIVED.test(description) ? 'photo' : undefined;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO refund_claims (order_id, user_id, description, status, created_at, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?)
+    ON CONFLICT(order_id) DO UPDATE SET description = excluded.description, status = excluded.status, updated_at = excluded.updated_at
+  `).run(order.id, user.id, description || null, needs ? 'NEEDS_INFO' : 'UNDER_REVIEW', now, now);
+
+  const message =
+    needs === 'description'
+      ? `Let me check order ${order.id} from ${order.restaurant_name}. What went wrong? For example: not received, missing item, wrong item, spilled or spoiled.`
+      : needs === 'photo'
+        ? `Please attach a photo of the problem using the camera button next to the message box, so it can be checked.`
+        : review;
+  return { ok: true, order, message, needs: needs as 'description' | 'photo' | undefined };
+}
+
+export function saveRefundProof(db: DatabaseSync, userId: string, photo: string, orderId?: string): string | null {
+  // The order with an open claim, otherwise the latest delivered one
+  const row = db
+    .prepare(
+      `SELECT o.id FROM orders o LEFT JOIN refund_claims c ON c.order_id = o.id
+       WHERE o.user_id = ? AND o.status = 'DELIVERED' AND o.id = COALESCE(?, o.id)
+       ORDER BY (c.status = 'NEEDS_INFO') DESC, c.updated_at DESC, o.created_at DESC LIMIT 1`,
+    )
+    .get(userId, orderId ?? null) as { id: string } | undefined;
+  if (!row) return null;
+  const now = new Date().toISOString();
+  db.prepare(`
+    INSERT INTO refund_claims (order_id, user_id, photo, status, created_at, updated_at)
+    VALUES (?, ?, ?, 'NEEDS_INFO', ?, ?)
+    ON CONFLICT(order_id) DO UPDATE SET photo = excluded.photo, updated_at = excluded.updated_at
+  `).run(row.id, userId, photo, now, now);
+  return row.id;
 }
 
 export function advanceOrderStatus(db: DatabaseSync, orderId: string): Order | null {

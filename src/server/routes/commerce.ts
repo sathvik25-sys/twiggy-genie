@@ -13,6 +13,7 @@ import {
   placeOrder,
   previewOrder,
   requestOrderRefund,
+  saveRefundProof,
 } from '../services/orders.js';
 import { sendOrderOtp, verifyOrderOtp } from '../services/otp.js';
 import { buildSuggestions } from '../services/preferences.js';
@@ -164,6 +165,21 @@ export function createCommerceRouter(db: DatabaseSync): Router {
       return;
     }
     res.json(result);
+  });
+
+  // POST /api/refund-proof: photo evidence for a refund claim
+  router.post('/refund-proof', auth, (req: AuthedRequest, res) => {
+    const photo = req.body?.photo;
+    if (typeof photo !== 'string' || photo.length > 900_000 || !/^data:image\/(jpeg|png|webp);base64,/.test(photo)) {
+      res.status(400).json({ error: 'Please attach a JPG, PNG or WEBP image.' });
+      return;
+    }
+    const orderId = saveRefundProof(db, req.user!.id, photo, typeof req.body.order_id === 'string' ? req.body.order_id : undefined);
+    if (!orderId) {
+      res.status(422).json({ error: 'You have no delivered order to attach a photo to.' });
+      return;
+    }
+    res.json({ ok: true, order_id: orderId });
   });
 
   // POST /api/orders/:id/refund

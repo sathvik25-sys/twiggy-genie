@@ -19,6 +19,7 @@ export interface SessionState {
   last_restaurant_id?: string | null;
   last_restaurant_name?: string | null;
   last_order_id?: string | null;
+  refund_order_id?: string | null;
   last_filters?: {
     cuisine?: string;
     max_price?: number;
@@ -396,9 +397,11 @@ export async function runDeterministicGenieTurn(params: {
   }
 
   // Comprehensive refund intent handler ("refund", "money back", "where is my refund", "reimburse")
-  if (/\b(refund|money\s*back|reimburse|return\s+(my\s+)?money|cashback\s+back|charge\s*back|refunded|refund\s+status)\b/i.test(lower)) {
+  if (/\b(refund|money\s*back|reimburse|return\s+(my\s+)?money|cashback\s+back|charge\s*back|refunded|refund\s+status)\b/i.test(lower) || state.refund_order_id) {
     const idMatch = message.match(/\b(ORD_[A-Z0-9_]+)\b/i);
-    const trackRes = await callTool('track_order', idMatch ? { order_id: idMatch[1].toUpperCase() } : {});
+    const wantedId = idMatch?.[1].toUpperCase() ?? state.refund_order_id;
+    state.refund_order_id = null;
+    const trackRes = await callTool('track_order', wantedId ? { order_id: wantedId } : {});
     const targetOrder =
       (trackRes.data.order as Order | undefined) ??
       ((trackRes.data.orders as Order[] | undefined) ?? [])[0];
@@ -423,16 +426,16 @@ export async function runDeterministicGenieTurn(params: {
     // Trigger real tracked refund via MCP tool
     const refundRes = await callTool('request_refund', {
       order_id: targetOrder.id,
-      reason: 'User reported missing/issue order and requested a refund via Genie',
+      reason: message.slice(0, 200),
     });
 
     if (refundRes.ok && refundRes.data.order) {
       const refunded = refundRes.data.order as Order;
+      if (refundRes.data.needs === 'description') state.refund_order_id = refunded.id;
       return finish({
-        reply: `I've initiated your refund right away:\n\n- **Order:** ${refunded.id} (${refunded.restaurant_name})\n- **Refund ID:** \`${refunded.refund_id}\`\n- **Amount:** **₹${refunded.refund_amount}**\n- **Status:** **${refunded.refund_status}** — credits to your original payment method in **3–5 business days**.`,
-        stop_reason: 'INFO_ANSWERED',
+        reply: String(refundRes.data.message),
+        stop_reason: refundRes.data.needs ? 'AWAITING_CLARIFICATION' : 'INFO_ANSWERED',
         order: refunded,
-        quick_replies: ['Order something else', 'Track my order'],
       });
     }
 

@@ -127,6 +127,16 @@ export function initSchema(db: DatabaseSync): void {
     );
     CREATE INDEX IF NOT EXISTS idx_cart_items_user ON cart_items(user_id);
 
+    CREATE TABLE IF NOT EXISTS refund_claims (
+      order_id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      description TEXT,
+      photo TEXT,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
     CREATE TABLE IF NOT EXISTS order_confirmations (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL,

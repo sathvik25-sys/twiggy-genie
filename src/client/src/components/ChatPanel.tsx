@@ -24,7 +24,7 @@ import type {
   ToolTraceEntry,
   UserProfile,
 } from '@shared/types';
-import { api } from '../lib/api';
+import { api, shrinkPhoto } from '../lib/api';
 import { ToolTrace } from './ToolTrace';
 import { OrderTracker } from './OrderTracker';
 import { VegMark, SpiceDots, renderInlineMarkdown } from './BrandLogo';
@@ -127,6 +127,16 @@ export function ChatPanel({
       window.speechSynthesis.speak(u);
     } catch {
       // ignore speech errors
+    }
+  };
+
+  const attachProof = async (file: File | undefined) => {
+    if (!file) return;
+    try {
+      const { order_id } = await api.uploadRefundProof(await shrinkPhoto(file));
+      await sendMessage(`I attached a photo for my refund on ${order_id}`);
+    } catch (err) {
+      alert((err as Error).message || 'Could not upload that photo.');
     }
   };
 
@@ -539,6 +549,21 @@ export function ChatPanel({
             placeholder="Ask Genie — e.g. spicy veg under ₹300 in 30 min, no peanuts…"
             className="min-w-0 flex-1 bg-transparent py-1.5 text-[13.5px] text-[#1F1C18] placeholder-[#958C7F] outline-none"
           />
+          <label
+            title="Attach a photo for a refund"
+            className="flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-xl text-[#6D655B] hover:bg-[#EFEAE0]"
+          >
+            📷
+            <input
+              type="file"
+              accept="image/jpeg,image/png,image/webp"
+              className="hidden"
+              onChange={(e) => {
+                void attachProof(e.target.files?.[0]);
+                e.target.value = '';
+              }}
+            />
+          </label>
           <button
             type="button"
             onClick={toggleVoiceInput}

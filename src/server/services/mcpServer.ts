@@ -252,10 +252,10 @@ export function createTwiggyMcpServer(db: DatabaseSync, user: UserProfile): McpS
   // 9. request_refund
   server.tool(
     'request_refund',
-    'Initiate a tracked refund for an order belonging to the authenticated user (e.g. order not received, damaged, delayed, or cancelled).',
+    'Check a refund for the user\'s order. Cancelled orders are refunded; delivered orders open a claim that needs a description, photo proof and human review.',
     {
       order_id: z.string().min(1).describe('Order ID to refund (e.g. ORD_...)'),
-      reason: z.string().max(200).optional().describe('Reason for the refund request'),
+      reason: z.string().max(200).optional().describe("What went wrong, in the customer's own words. Never invent this."),
     },
     async ({ order_id, reason }) => {
       const result = requestOrderRefund(db, user, order_id.trim(), reason);
@@ -265,7 +265,7 @@ export function createTwiggyMcpServer(db: DatabaseSync, user: UserProfile): McpS
           ...jsonContent({ ok: false, error: result.error }),
         };
       }
-      return jsonContent({ ok: true, message: result.message, order: result.order });
+      return jsonContent({ ok: true, message: result.message, needs: result.needs, order: result.order });
     },
   );
 

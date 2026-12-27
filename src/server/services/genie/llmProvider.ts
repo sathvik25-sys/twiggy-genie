@@ -54,7 +54,7 @@ export function detectLlmConfig(): LlmConfig | null {
       provider: 'gemini',
       apiKey: geminiKey,
       baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai',
-      model: process.env.GEMINI_MODEL || 'gemini-3.8-flash',
+      model: process.env.GEMINI_MODEL || 'gemini-3.5-flash-lite',
       costPer1kInputUsd: 0.0001,
       costPer1kOutputUsd: 0.0004,
     };
@@ -92,17 +92,24 @@ export function detectLlmConfig(): LlmConfig | null {
   return null;
 }
 
+// Remembered between messages, so a busy model is not retried on every step
+let lastGoodGeminiModel: string | null = null;
+
 export async function callLlm(
   cfg: LlmConfig,
   messages: LlmMessage[],
   tools: LlmToolDef[],
 ): Promise<LlmTurnResult> {
   // Busy or slow models are common: retry, then try a backup Gemini model
-  const models = cfg.provider === 'gemini' ? [cfg.model, cfg.model, 'gemini-3.6-flash', 'gemini-3.5-flash-lite'] : [cfg.model, cfg.model];
+  const models =
+    cfg.provider === 'gemini'
+      ? [...new Set([lastGoodGeminiModel ?? cfg.model, cfg.model, 'gemini-3.6-flash', 'gemini-3.8-flash'])]
+      : [cfg.model, cfg.model];
   let res!: Response;
   let failure = '';
   for (const [attempt, model] of models.entries()) {
-    if (attempt > 0) await new Promise((r) => setTimeout(r, 1500));
+    if (attempt > 0) await new Promise((r) => setTimeout(r, 300));
+    const started = Date.now();
     try {
       res = await fetch(`${cfg.baseUrl.replace(/\/$/, '')}/chat/completions`, {
         method: 'POST',
@@ -110,15 +117,18 @@ export async function callLlm(
           'Content-Type': 'application/json',
           Authorization: `Bearer ${cfg.apiKey}`,
         },
-        body: JSON.stringify({ model, messages, tools, tool_choice: 'auto', temperature: 0.15, max_tokens: 2000 }),
-        signal: AbortSignal.timeout(25_000),
+        body: JSON.stringify({ model, messages, tools, tool_choice: 'auto', temperature: 0.15, max_tokens: 2000, ...(cfg.provider === 'gemini' ? { reasoning_effort: 'low' } : {}) }),
+        signal: AbortSignal.timeout(15_000),
       });
+      console.log(`[ai] ${model}: HTTP ${res.status} in ${((Date.now() - started) / 1000).toFixed(1)}s`);
     } catch (err) {
+      console.log(`[ai] ${model}: no reply after ${((Date.now() - started) / 1000).toFixed(1)}s`);
       failure = `LLM (${cfg.provider}) no reply from ${model}: ${(err as Error).message}`;
       continue;
     }
     if (res.ok) {
-      cfg.model = model; // keep using the model that answered for the rest of this turn
+      cfg.model = model;
+      if (cfg.provider === 'gemini') lastGoodGeminiModel = model;
       break;
     }
     const body = await res.text().catch(() => '');

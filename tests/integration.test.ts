@@ -278,7 +278,13 @@ test('Combo "roti and curry" + Twiggy Genie OTP title + refund flow via Genie & 
   const placeData = (await placeRes.json()) as { message: { order?: { id: string } } };
   assert.ok(placeData.message.order?.id);
 
-  // 4. Ask for refund -> initiates real tracked refund via MCP request_refund
+  await fetch(`${baseUrl}/api/chat`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ message: 'cancel order', session_id: comboData.session_id, mode: 'local' }),
+  });
+
+  // 4. Ask for refund on the cancelled order -> initiates real tracked refund via MCP request_refund
   const refundRes = await fetch(`${baseUrl}/api/chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
